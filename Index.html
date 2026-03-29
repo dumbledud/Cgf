@@ -1,0 +1,622 @@
+import { useState, useEffect, useRef } from “react”;
+
+// CGF8 – Common Ground Finder
+// Uses user-provided API key stored in window.storage.
+// Direct calls to api.anthropic.com with Authorization header.
+// No proxy. No sendPrompt. Full in-app analysis.
+
+const SK = “cgf8”;
+const SK_KEY = “cgf8-apikey”;
+
+const db = {
+save:    async (v)  => { try { await window.storage.set(SK, JSON.stringify(v)); } catch(*){} },
+load:    async ()   => { try { const r = await window.storage.get(SK);     return r?.value ? JSON.parse(r.value) : null; } catch(*){ return null; } },
+saveKey: async (k)  => { try { await window.storage.set(SK_KEY, k); } catch(*){} },
+loadKey: async ()   => { try { const r = await window.storage.get(SK_KEY); return r?.value || “”; } catch(*){ return “”; } },
+};
+
+async function ask(apiKey, system, user) {
+const res = await fetch(“https://api.anthropic.com/v1/messages”, {
+method: “POST”,
+headers: {
+“Content-Type”: “application/json”,
+“x-api-key”: apiKey,
+“anthropic-version”: “2023-06-01”,
+},
+body: JSON.stringify({
+model: “claude-sonnet-4-20250514”,
+max_tokens: 1024,
+system: system,
+messages: [{ role: “user”, content: user }],
+}),
+});
+const data = await res.json();
+if (data.error) throw new Error(data.error.message);
+if (!data.content || !data.content[0]) throw new Error(“No content in response”);
+return data.content[0].text;
+}
+
+// ── Harm data ─────────────────────────────────────────────────────────────────
+const INIT = [
+{ id:1,  cat:“Behavioral”, li:95, sv:90, pr:95, label:“Verbal escalation and dominating presence”,
+actions:[{id:“1a”,on:true,st:90,txt:“Step away when voice starts to rise”},{id:“1b”,on:true,st:90,txt:“Zero raised voice – not once”},{id:“1c”,on:true,st:80,txt:“Self-report any escalation that day, unprompted”},{id:“1d”,on:false,st:70,txt:“Weekly emotional regulation log shared with Tori”},{id:“1e”,on:false,st:65,txt:“Anger/regulation therapy within 30 days”}]},
+{ id:2,  cat:“Relational”, li:90, sv:88, pr:92, label:“Dismissing perspective instead of listening”,
+actions:[{id:“2a”,on:true,st:90,txt:“Listen fully before any response – no rebuttal during”},{id:“2b”,on:true,st:85,txt:“Reflect back what was said before adding perspective”},{id:“2c”,on:true,st:80,txt:“No arguing feelings vs facts”},{id:“2d”,on:false,st:70,txt:“Ask one clarifying question before responding”},{id:“2e”,on:false,st:65,txt:“Communication coaching – 60 days”}]},
+{ id:3,  cat:“Emotional”,  li:92, sv:85, pr:90, label:“Persistent disrespect and dismissiveness”,
+actions:[{id:“3a”,on:true,st:90,txt:“No eye-rolling, sighing, or contemptuous gestures”},{id:“3b”,on:true,st:85,txt:“Active daily warmth – not just neutrality”},{id:“3c”,on:true,st:80,txt:“When contempt appears, stop and repair same day”},{id:“3d”,on:false,st:70,txt:“Monthly: Tori rates the month, Chris listens”},{id:“3e”,on:false,st:65,txt:“Written acknowledgment of disrespectful incidents”}]},
+{ id:4,  cat:“Behavioral”, li:90, sv:88, pr:90, label:“Repeatedly crossing stated limits”,
+actions:[{id:“4a”,on:true,st:95,txt:“Tori states a limit once – honored immediately”},{id:“4b”,on:true,st:90,txt:“No contacting Tori’s friends about the relationship”},{id:“4c”,on:true,st:85,txt:“When limit crossed, name it that day”},{id:“4d”,on:false,st:75,txt:“Written list of known limits, reviewed monthly”},{id:“4e”,on:false,st:65,txt:“Named accountability partner if limits are crossed”}]},
+{ id:5,  cat:“Emotional”,  li:88, sv:85, pr:88, label:“Using emotional pressure as control”,
+actions:[{id:“5a”,on:true,st:90,txt:“If Tori feels pressured, Chris stops and creates space”},{id:“5b”,on:true,st:85,txt:“No emotional intensity to win arguments”},{id:“5c”,on:true,st:80,txt:“Individual therapy – emotional regulation”},{id:“5d”,on:false,st:70,txt:“Safe word system – either party calls timeout”},{id:“5e”,on:false,st:65,txt:“Any escalating conversation restarts next day”}]},
+{ id:6,  cat:“Household”,  li:95, sv:75, pr:82, label:“Failure to maintain household responsibilities”,
+actions:[{id:“6a”,on:true,st:85,txt:“Chris’s areas cleaned daily before work”},{id:“6b”,on:true,st:85,txt:“9/5/2022 responsibilities list as baseline”},{id:“6c”,on:true,st:80,txt:“Tori does not ask twice for any household item”},{id:“6d”,on:false,st:70,txt:“Weekly household checklist shared with Tori”},{id:“6e”,on:false,st:65,txt:“Give advance notice if failing a task”}]},
+{ id:7,  cat:“Parenting”,  li:88, sv:80, pr:85, label:“Inconsistent follow-through on parenting duties”,
+actions:[{id:“7a”,on:true,st:85,txt:“Morning and bedtime routines: full participation”},{id:“7b”,on:true,st:80,txt:“20-30 min reading with each child daily”},{id:“7c”,on:true,st:80,txt:“Give advance notice if missing a duty”},{id:“7d”,on:false,st:70,txt:“Quarterly parenting check-in with Tori”},{id:“7e”,on:false,st:65,txt:“Kids schedules managed by Chris, not Tori”}]},
+{ id:8,  cat:“Relational”, li:85, sv:88, pr:88, label:“Pattern of not following through on commitments”,
+actions:[{id:“8a”,on:true,st:90,txt:“When Chris slips, he names it before Tori catches it”},{id:“8b”,on:true,st:85,txt:“No minimizing – slip named, owned, corrected”},{id:“8c”,on:true,st:80,txt:“Visible accountability log shared weekly”},{id:“8d”,on:false,st:70,txt:“Third party receives weekly accountability report”},{id:“8e”,on:false,st:65,txt:“90-day verified structure before relaxation”}]},
+{ id:9,  cat:“Emotional”,  li:85, sv:80, pr:82, label:“Externalizing personal stress onto partner”,
+actions:[{id:“9a”,on:true,st:88,txt:“Therapy for anxiety – Chris’s to carry, not Tori’s”},{id:“9b”,on:true,st:80,txt:“When anxious, name it – don’t externalize”},{id:“9c”,on:true,st:75,txt:“No anxious spiraling in front of children”},{id:“9d”,on:false,st:70,txt:“Daily regulation practice”},{id:“9e”,on:false,st:60,txt:“Signal word when overwhelmed”}]},
+{ id:10, cat:“Relational”, li:85, sv:72, pr:75, label:“Applying different standards to self vs partner”,
+actions:[{id:“10a”,on:true,st:80,txt:“Hold self to same standards applied to Tori”},{id:“10b”,on:true,st:75,txt:“No stonewalling – name when he’ll return”},{id:“10c”,on:false,st:70,txt:“Monthly: Tori names a double standard”},{id:“10d”,on:false,st:65,txt:“Written quarterly self-assessment on fairness”},{id:“10e”,on:false,st:60,txt:“Therapist mediates double standard disputes”}]},
+];
+
+const CAT_C = {
+Behavioral:”#e87a7a”,Emotional:”#e8a87a”,
+Relational:”#b89ae8”,Household:”#7aaae8”,Parenting:”#7ae89a”,
+};
+
+function calcScore(harms) {
+return Math.round(harms.reduce((s,h)=>s+(h.li/100)*(h.sv/100)*(h.pr/100),0)/harms.length*100);
+}
+function buildBlock(harms) {
+return harms.map((h,i)=>{
+const acts=h.actions.filter(a=>a.on).map(a=>”    - “+a.txt+” [”+a.st+”%]”).join(”\n”);
+return (i+1)+”. [”+h.cat+”] “+h.label+” (L:”+h.li+” S:”+h.sv+” P:”+h.pr+”)”+(acts?”\n”+acts:””);
+}).join(”\n\n”);
+}
+
+const SYS = {
+settlement: “You are an outcome analyst. Given relationship issues with scores and committed actions, produce: (1) weighted severity 0-100, (2) floor – minimum changes starting today, (3) ceiling – best outcome with in-home separation structure including separate sleeping areas, shared space rules, weekly check-in cadence, co-parenting protocol, re-integration criteria, (4) most realistic middle outcome, (5) top 3 committed actions, (6) non-financial remedies. Bullet points. Under 350 words.”,
+apology:    “You are a communication specialist. Write a two-part accountability statement. Part 1: name the overall pattern not individual incidents, describe cumulative impact, state intent does not cancel impact, acknowledge limits were crossed despite being stated clearly, commit to change starting now. Part 2: for each issue listed write one concrete behavioral commitment grounded in the committed actions shown – not new promises. Genuine tone. Under 350 words.”,
+steelman:   “You are an expert at steelmanning. Build the strongest most charitable version of the position given. Best version only, no hedging. Under 200 words.”,
+mediator:   “You are a neutral conversation facilitator. One party has acknowledged past behavioral patterns and is presenting a change plan. The other needs to see sustained behavioral evidence before deciding. Surface underlying needs, find shared interests, guide toward practical agreements. Under 200 words per response.”,
+chris:      “You are a private advisor for a man presenting an accountability plan to his partner. He has self-awareness about past patterns and committed to specific actions. He has not yet received forgiveness. Strengths: devoted father when engaged, deep investment in relationship, capacity for growth, once built a love program on his wife’s calculator. Give honest counsel: strongest arguments, real vulnerabilities, realistic outcomes, best approach. Under 300 words.”,
+tori:       “You are a private advisor for a person whose partner is presenting a change plan. Your client owns the home and is evaluating whether real change is happening. They need words, emotional attunement, and consistent different behavior – all three. Counsel on: leverage and strengths, what credible change looks like vs performed change, right to set the evaluation timeline, how to stay protected. Under 300 words.”,
+};
+
+// ── Tokens ────────────────────────────────────────────────────────────────────
+const C = {
+bg:”#0f0e0c”,s1:”#181714”,s2:”#201e1b”,s3:”#272420”,
+bd:“rgba(255,255,255,0.07)”,bda:“rgba(255,255,255,0.13)”,
+tx:”#ede8de”,mu:”#8a8278”,dm:”#4a4540”,
+gd:”#c9a84c”,gl:”#e8c87a”,gdim:“rgba(201,168,76,0.1)”,
+red:”#e87a7a”,grn:”#5cb87a”,blue:”#6a9fd8”,nav:”#141210”,
+};
+const F  = “‘DM Sans’,‘Segoe UI’,system-ui,sans-serif”;
+const FS = “‘Playfair Display’,‘Georgia’,serif”;
+
+// ── UI primitives ─────────────────────────────────────────────────────────────
+function Btn({label,onPress,variant=“primary”,disabled=false,small=false}) {
+const bg = variant===“primary”?C.gd:variant===“green”?C.grn:variant===“danger”?“rgba(232,122,122,0.12)”:“transparent”;
+const col= variant===“primary”?”#1a1400”:variant===“green”?”#fff”:variant===“danger”?C.red:C.mu;
+const bdr= (variant===“ghost”||variant===“danger”)?“1px solid “+(variant===“danger”?“rgba(232,122,122,0.25)”:C.bd):“none”;
+return (
+<button onClick={onPress} disabled={disabled} style={{
+display:“block”,width:“100%”,padding:small?“11px 16px”:“16px 20px”,
+background:disabled?C.s3:bg,color:disabled?C.dm:col,
+border:bdr,borderRadius:13,fontFamily:F,fontSize:small?13:16,fontWeight:600,
+cursor:disabled?“not-allowed”:“pointer”,letterSpacing:0.2,transition:“opacity .15s”,
+opacity:disabled?0.5:1,textAlign:“center”,WebkitTapHighlightColor:“transparent”,
+}}>{label}</button>
+);
+}
+
+function InfoBanner({color,children}) {
+return (
+<div style={{padding:“12px 14px”,borderRadius:12,marginBottom:16,fontSize:13,lineHeight:1.65,
+background:color===“red”?“rgba(232,122,122,0.08)”:C.gdim,
+border:“1px solid “+(color===“red”?“rgba(232,122,122,0.2)”:“rgba(201,168,76,0.2)”),
+color:color===“red”?C.red:”#a88840”}}>
+{children}
+</div>
+);
+}
+
+function PageHead({title,sub}) {
+return (
+<div style={{paddingBottom:20,marginBottom:20,borderBottom:“1px solid “+C.bd}}>
+<h1 style={{fontFamily:FS,fontSize:27,fontWeight:400,color:C.tx,margin:0,lineHeight:1.2}}>{title}</h1>
+{sub&&<p style={{fontSize:14,color:C.mu,margin:“8px 0 0”,lineHeight:1.6}}>{sub}</p>}
+</div>
+);
+}
+
+// ── API Key setup screen ──────────────────────────────────────────────────────
+function ApiKeySetup({onSave}) {
+const [val,setVal] = useState(””);
+const [err,setErr] = useState(””);
+
+const test = () => {
+const k = val.trim();
+if(!k.startsWith(“sk-ant-”) || k.length < 40) {
+setErr(“Key should start with sk-ant- and be at least 40 characters”);
+return;
+}
+onSave(k);
+};
+
+return (
+<div style={{minHeight:“100vh”,background:C.bg,display:“flex”,flexDirection:“column”,
+alignItems:“center”,justifyContent:“center”,padding:“32px 24px”}}>
+<div style={{width:“100%”,maxWidth:420}}>
+<div style={{fontFamily:FS,fontSize:32,color:C.gl,textAlign:“center”,marginBottom:8}}>
+Common Ground
+</div>
+<div style={{fontSize:13,color:C.dm,textAlign:“center”,letterSpacing:2,
+textTransform:“uppercase”,marginBottom:40}}>
+Chris & Tori
+</div>
+
+```
+    <div style={{background:C.s2,border:"1px solid "+C.bd,borderRadius:18,padding:"28px 24px"}}>
+      <div style={{fontFamily:FS,fontSize:20,color:C.tx,marginBottom:8}}>
+        Connect your API key
+      </div>
+      <p style={{fontSize:14,color:C.mu,lineHeight:1.65,marginBottom:24,marginTop:0}}>
+        Your key is stored privately in your Claude.ai account and used only for analysis inside this app. It is never shared.
+      </p>
+
+      <div style={{fontSize:11,color:C.dm,letterSpacing:1.5,textTransform:"uppercase",marginBottom:8}}>
+        Anthropic API Key
+      </div>
+      <input
+        type="password"
+        value={val}
+        onChange={e=>setVal(e.target.value)}
+        placeholder="sk-ant-..."
+        style={{width:"100%",background:C.s3,border:"1px solid "+C.bda,borderRadius:12,
+          padding:"14px 16px",color:C.tx,fontFamily:"monospace",fontSize:14,
+          outline:"none",boxSizing:"border-box",marginBottom:err?8:20,letterSpacing:0.5}}
+      />
+      {err && <div style={{fontSize:13,color:C.red,marginBottom:16,lineHeight:1.5}}>{err}</div>}
+
+      <Btn label="Save API Key" onPress={test} disabled={!val.trim()}/>
+
+      <p style={{fontSize:12,color:C.dm,textAlign:"center",marginTop:16,lineHeight:1.6,marginBottom:0}}>
+        Get your key at console.anthropic.com -- no test call needed, just enter and save
+      </p>
+    </div>
+  </div>
+</div>
+```
+
+);
+}
+
+// ── Analysis panel ────────────────────────────────────────────────────────────
+function AnalysisPanel({apiKey, btnLabel, system, getUser, savedResult, onSave}) {
+const [state,  setState]  = useState(savedResult?“done”:“idle”);
+const [result, setResult] = useState(savedResult||””);
+
+useEffect(()=>{
+if(savedResult&&state===“idle”){setResult(savedResult);setState(“done”);}
+},[savedResult]);
+
+const run = async () => {
+setState(“loading”); setResult(””);
+try {
+const out = await ask(apiKey, system, getUser());
+setResult(out); setState(“done”); onSave(out);
+} catch(e) {
+setResult(e.message); setState(“error”);
+}
+};
+
+return (
+<div>
+<div style={{display:“flex”,gap:10,flexWrap:“wrap”}}>
+<div style={{flex:1}}>
+<Btn label={state===“loading”?“Generating…”:state===“done”?“Regenerate”:btnLabel}
+onPress={run} disabled={state===“loading”}
+variant={state===“done”?“green”:“primary”}/>
+</div>
+{state===“done”&&(
+<div style={{width:80}}>
+<Btn label=“Clear” onPress={()=>{setState(“idle”);setResult(””);onSave(””);}} variant=“ghost” small/>
+</div>
+)}
+</div>
+{state===“loading”&&(
+<div style={{marginTop:14,padding:“16px”,borderRadius:12,
+background:C.s2,border:“1px solid “+C.bd,fontSize:14,color:C.dm,fontStyle:“italic”}}>
+Claude is thinking…
+</div>
+)}
+{state===“error”&&(
+<div style={{marginTop:12,padding:“14px”,borderRadius:12,
+background:“rgba(232,122,122,0.08)”,border:“1px solid rgba(232,122,122,0.2)”,
+fontSize:13,color:C.red,fontFamily:“monospace”,wordBreak:“break-all”,lineHeight:1.6}}>
+{result}
+</div>
+)}
+{state===“done”&&(
+<div style={{marginTop:14,padding:“18px 16px”,borderRadius:14,fontSize:15,lineHeight:1.85,
+color:C.tx,whiteSpace:“pre-wrap”,
+background:“rgba(92,184,122,0.06)”,border:“1px solid rgba(92,184,122,0.18)”}}>
+{result}
+</div>
+)}
+</div>
+);
+}
+
+// ── Chat panel ────────────────────────────────────────────────────────────────
+function ChatPanel({apiKey, system}) {
+const [msgs,setMsgs]=useState([]);
+const [inp,setInp]=useState(””);
+const [loading,setLoading]=useState(false);
+const endRef=useRef(null);
+useEffect(()=>{endRef.current?.scrollIntoView({behavior:“smooth”});},[msgs]);
+
+const send = async () => {
+if(!inp.trim()||loading) return;
+const txt=inp.trim();
+const next=[…msgs,{role:“user”,content:txt}];
+setMsgs(next); setInp(””); setLoading(true);
+try {
+const history=next.map(m=>(m.role===“user”?“User: “:“Assistant: “)+m.content).join(”\n\n”);
+const reply=await ask(apiKey,system,history);
+setMsgs([…next,{role:“assistant”,content:reply}]);
+} catch(e) {
+setMsgs([…next,{role:“assistant”,content:“Error: “+e.message}]);
+}
+setLoading(false);
+};
+
+return (
+<div>
+<div style={{minHeight:100,maxHeight:400,overflowY:“auto”,marginBottom:12,
+display:“flex”,flexDirection:“column”,gap:10}}>
+{msgs.length===0&&<div style={{color:C.dm,fontSize:14,fontStyle:“italic”,padding:“8px 0”}}>Type to begin.</div>}
+{msgs.map((m,i)=>(
+<div key={i} style={{padding:“12px 14px”,borderRadius:12,fontSize:14,lineHeight:1.75,
+maxWidth:“84%”,alignSelf:m.role===“user”?“flex-end”:“flex-start”,
+background:m.role===“user”?“rgba(106,159,216,0.12)”:C.s2,
+border:“1px solid “+C.bd,color:C.tx}}>{m.content}</div>
+))}
+{loading&&<div style={{padding:“12px 14px”,borderRadius:12,fontSize:14,color:C.dm,
+background:C.s2,border:“1px solid “+C.bd,alignSelf:“flex-start”,fontStyle:“italic”}}>
+thinking…
+</div>}
+<div ref={endRef}/>
+</div>
+<div style={{display:“flex”,gap:8}}>
+<input value={inp} onChange={e=>setInp(e.target.value)}
+onKeyDown={e=>{if(e.key===“Enter”&&!e.shiftKey){e.preventDefault();send();}}}
+placeholder=“Type here…”
+style={{flex:1,background:C.s3,border:“1px solid “+C.bda,borderRadius:12,
+padding:“12px 14px”,color:C.tx,fontFamily:F,fontSize:14,outline:“none”}}/>
+<button onClick={send} disabled={loading||!inp.trim()}
+style={{padding:“12px 18px”,borderRadius:12,border:“none”,cursor:“pointer”,
+fontFamily:F,fontSize:14,fontWeight:600,background:C.gd,color:”#1a1400”,
+opacity:loading||!inp.trim()?0.5:1,WebkitTapHighlightColor:“transparent”}}>
+Send
+</button>
+</div>
+</div>
+);
+}
+
+// ── Harm item ─────────────────────────────────────────────────────────────────
+function HarmItem({h,onChange}) {
+const [open,setOpen]=useState(false);
+const w=Math.round((h.li/100)*(h.sv/100)*(h.pr/100)*100);
+const onN=h.actions.filter(a=>a.on).length;
+const cc=CAT_C[h.cat]||C.gd;
+const ua=(aid,f,v)=>onChange({…h,actions:h.actions.map(a=>a.id===aid?{…a,[f]:v}:a)});
+
+return (
+<div style={{borderRadius:14,marginBottom:10,overflow:“hidden”,
+border:“1px solid “+(open?“rgba(201,168,76,0.3)”:C.bd)}}>
+<div onClick={()=>setOpen(o=>!o)} style={{display:“flex”,alignItems:“center”,gap:12,
+padding:“16px”,cursor:“pointer”,background:open?C.s3:C.s2,WebkitTapHighlightColor:“transparent”}}>
+<div style={{width:4,height:42,borderRadius:2,background:cc,flexShrink:0}}/>
+<div style={{flex:1,minWidth:0}}>
+<div style={{fontSize:15,color:C.tx,lineHeight:1.3,marginBottom:3,
+overflow:“hidden”,textOverflow:“ellipsis”,whiteSpace:“nowrap”}}>{h.label}</div>
+<div style={{fontSize:12,color:C.dm}}>
+<span style={{color:cc,marginRight:6}}>{h.cat}</span>
+<span>{onN} active</span>
+</div>
+</div>
+<div style={{textAlign:“right”,flexShrink:0}}>
+<div style={{fontFamily:FS,fontSize:22,color:C.gd,lineHeight:1}}>{w}</div>
+</div>
+</div>
+
+```
+  {open&&(
+    <div style={{padding:"16px",background:C.s3,borderTop:"1px solid "+C.bd}}>
+      <div style={{marginBottom:18}}>
+        <div style={{fontSize:11,color:C.dm,letterSpacing:1.5,textTransform:"uppercase",marginBottom:8}}>Label</div>
+        <input value={h.label} onChange={e=>onChange({...h,label:e.target.value})}
+          style={{width:"100%",background:C.bg,border:"1px solid "+C.bd,borderRadius:10,
+            padding:"12px 14px",color:C.tx,fontFamily:F,fontSize:14,outline:"none",boxSizing:"border-box"}}/>
+      </div>
+      {[{k:"li",l:"Likelihood",c:C.blue},{k:"sv",l:"Severity",c:C.red},{k:"pr",l:"Priority",c:C.gd}].map(({k,l,c})=>(
+        <div key={k} style={{marginBottom:18}}>
+          <div style={{display:"flex",justifyContent:"space-between",marginBottom:8}}>
+            <span style={{fontSize:14,color:C.mu,fontWeight:500}}>{l}</span>
+            <span style={{fontSize:17,fontFamily:FS,color:c,fontWeight:600}}>{h[k]}</span>
+          </div>
+          <input type="range" min={0} max={100} value={h[k]} step={1}
+            style={{width:"100%",accentColor:c,cursor:"pointer",height:6}}
+            onChange={e=>onChange({...h,[k]:+e.target.value})}/>
+        </div>
+      ))}
+      <div style={{fontSize:11,color:C.dm,letterSpacing:1.5,textTransform:"uppercase",marginBottom:12}}>Actions</div>
+      {h.actions.map(a=>(
+        <div key={a.id} style={{marginBottom:10,padding:"13px 14px",borderRadius:12,
+          border:"1px solid "+(a.on?"rgba(92,184,122,0.2)":C.bd),
+          background:a.on?"rgba(92,184,122,0.05)":C.bg}}>
+          <div style={{display:"flex",alignItems:"flex-start",gap:12,marginBottom:a.on?12:0}}>
+            <div onClick={()=>ua(a.id,"on",!a.on)} style={{width:26,height:26,borderRadius:7,flexShrink:0,
+              cursor:"pointer",marginTop:1,border:"2px solid "+(a.on?C.grn:C.dm),background:a.on?C.grn:"transparent",
+              display:"flex",alignItems:"center",justifyContent:"center",
+              fontSize:15,color:"#fff",fontWeight:700,transition:"all .15s",
+              WebkitTapHighlightColor:"transparent"}}>
+              {a.on?"v":""}
+            </div>
+            <div style={{flex:1,fontSize:14,color:a.on?C.tx:C.mu,lineHeight:1.5}}>{a.txt}</div>
+          </div>
+          {a.on&&(
+            <div style={{paddingLeft:38}}>
+              <div style={{display:"flex",justifyContent:"space-between",marginBottom:6}}>
+                <span style={{fontSize:12,color:C.dm}}>Strictness</span>
+                <span style={{fontSize:13,color:"#a88cd8",fontWeight:600}}>{a.st}%</span>
+              </div>
+              <input type="range" min={0} max={100} value={a.st} step={5}
+                style={{width:"100%",accentColor:"#a88cd8",cursor:"pointer",height:5}}
+                onChange={e=>ua(a.id,"st",+e.target.value)}/>
+            </div>
+          )}
+        </div>
+      ))}
+      <button onClick={()=>onChange({...h,actions:[...h.actions,{id:h.id+"x"+Date.now(),on:true,st:75,txt:"New action"}]})}
+        style={{width:"100%",padding:"12px",borderRadius:12,border:"1px dashed "+C.bd,
+          background:"transparent",color:C.mu,fontFamily:F,fontSize:14,cursor:"pointer",marginTop:4,
+          WebkitTapHighlightColor:"transparent"}}>
+        + Add action
+      </button>
+    </div>
+  )}
+</div>
+```
+
+);
+}
+
+// ── Root ──────────────────────────────────────────────────────────────────────
+export default function App() {
+const [apiKey, setApiKey] = useState(null); // null = not loaded yet
+const [page,   setPage]   = useState(“issues”);
+const [harms,  setHarms]  = useState(INIT);
+const [loaded, setLoaded] = useState(false);
+const [saveMsg,setSaveMsg]= useState(””);
+const saveTimer = useRef(null);
+const [results, setResults] = useState({
+settlement:””,apology:””,steelman_chris:””,steelman_tori:””,mediation:””,chris:””,tori:””
+});
+const [chrisPos, setChrisPos] = useState(“I have defaulted to argument and logic when presence was needed. I know this pattern well – I wrote songs about it. But awareness is not the same as change. I am also the person who built a love program on her calculator. That person is still here. Today I am presenting a concrete plan, not promises.”);
+const [toriPos,  setToriPos]  = useState(“Self-awareness is not behavioral change. I have seen insight without consistent follow-through. I own this home and have carried the household. I am willing to evaluate whether real change is happening, but awareness alone is not enough. I need words, emotional attunement, and sustained different behavior.”);
+const [moreTab, setMoreTab] = useState(“mediation”);
+
+useEffect(()=>{
+Promise.all([db.load(), db.loadKey()]).then(([s, key])=>{
+if(s){
+if(s.harms)    setHarms(s.harms);
+if(s.results)  setResults(r=>({…r,…s.results}));
+if(s.chrisPos) setChrisPos(s.chrisPos);
+if(s.toriPos)  setToriPos(s.toriPos);
+}
+setApiKey(key || “”);
+setLoaded(true);
+});
+},[]);
+
+useEffect(()=>{
+if(!loaded) return;
+clearTimeout(saveTimer.current);
+saveTimer.current=setTimeout(()=>{
+db.save({harms,results,chrisPos,toriPos}).then(()=>{
+setSaveMsg(“Saved”); setTimeout(()=>setSaveMsg(””),1500);
+});
+},1500);
+return ()=>clearTimeout(saveTimer.current);
+},[harms,results,chrisPos,toriPos,loaded]);
+
+const upd = (id,u)=>setHarms(hs=>hs.map(h=>h.id===id?u:h));
+const saveResult = (key,val)=>setResults(r=>({…r,[key]:val}));
+const saveKey = async (k)=>{ await db.saveKey(k); setApiKey(k); };
+const clearKey = ()=>{ db.saveKey(””); setApiKey(””); };
+
+if(apiKey===null) return null; // loading
+if(!apiKey) return <ApiKeySetup onSave={saveKey}/>;
+
+const sc = calcScore(harms);
+const block = buildBlock(harms);
+const totalOn = harms.flatMap(h=>h.actions).filter(a=>a.on).length;
+
+const PAGES = [
+{id:“issues”,icon:“≡”,label:“Issues”},
+{id:“sett”,  icon:“◎”,label:“Settlement”},
+{id:“apol”,  icon:“✦”,label:“Apology”},
+{id:“steel”, icon:“◈”,label:“Steelman”},
+{id:“more”,  icon:”•••”,label:“More”},
+];
+const MORE_TABS = [
+{id:“mediation”,label:“Mediation”},
+{id:“chris”,    label:“Chris”},
+{id:“tori”,     label:“Tori”},
+{id:“settings”, label:“Settings”},
+];
+
+return (
+<div style={{minHeight:“100vh”,background:C.bg,color:C.tx,fontFamily:F,fontSize:15,paddingBottom:80}}>
+
+```
+  {/* Header */}
+  <div style={{background:C.s1,borderBottom:"1px solid "+C.bd,padding:"15px 20px 13px",
+    display:"flex",alignItems:"center",justifyContent:"space-between",
+    position:"sticky",top:0,zIndex:50}}>
+    <div>
+      <div style={{fontFamily:FS,fontSize:19,color:C.gl,letterSpacing:0.3,lineHeight:1}}>Common Ground</div>
+      <div style={{fontSize:10,color:C.dm,letterSpacing:2,textTransform:"uppercase",marginTop:4}}>Chris & Tori</div>
+    </div>
+    <div style={{textAlign:"right"}}>
+      <div style={{fontFamily:FS,fontSize:34,lineHeight:1,color:sc>70?C.red:sc>45?C.gd:C.grn}}>{sc}</div>
+      <div style={{fontSize:10,color:saveMsg?C.grn:C.dm,marginTop:2,minWidth:50,letterSpacing:0.5}}>
+        {saveMsg||"score"}
+      </div>
+    </div>
+  </div>
+
+  {/* Content */}
+  <div style={{padding:"24px 20px",maxWidth:560,margin:"0 auto"}}>
+
+    {page==="issues"&&<>
+      <PageHead title="Issues & Actions" sub="Tap any issue to tune scores and toggle committed actions."/>
+      <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:8,marginBottom:20}}>
+        {[
+          {l:"Critical",v:harms.filter(h=>h.pr>=88).length,c:C.red},
+          {l:"Active",  v:totalOn,c:C.grn},
+          {l:"Total",   v:harms.flatMap(h=>h.actions).length,c:C.mu},
+        ].map(x=>(
+          <div key={x.l} style={{background:C.s2,border:"1px solid "+C.bd,borderRadius:12,padding:"12px 10px",textAlign:"center"}}>
+            <div style={{fontSize:9,color:C.dm,letterSpacing:1.5,textTransform:"uppercase",marginBottom:4}}>{x.l}</div>
+            <div style={{fontFamily:FS,fontSize:28,color:x.c}}>{x.v}</div>
+          </div>
+        ))}
+      </div>
+      <InfoBanner>
+        <strong style={{color:C.gd}}>Non-negotiable:</strong> Unsafe conduct cannot continue.
+        &nbsp;<strong style={{color:C.gd}}>Silver bullet:</strong> Change starts today.
+      </InfoBanner>
+      {harms.map(h=><HarmItem key={h.id} h={h} onChange={u=>upd(h.id,u)}/>)}
+      <div style={{marginTop:16,display:"flex",flexDirection:"column",gap:10}}>
+        <Btn label="+ Add issue" variant="ghost"
+          onPress={()=>setHarms(hs=>[...hs,{id:Date.now(),cat:"Behavioral",li:70,sv:70,pr:70,
+            label:"New issue",actions:[{id:"nx"+Date.now(),on:true,st:75,txt:"New action"}]}])}/>
+        <Btn label="Reset to defaults" variant="danger"
+          onPress={()=>{if(confirm("Reset all issues to defaults?"))setHarms(INIT);}}/>
+      </div>
+    </>}
+
+    {page==="sett"&&<>
+      <PageHead title="Settlement Analysis" sub="Severity score, floor/ceiling with in-home separation, most likely middle, top actions, non-financial remedies."/>
+      <AnalysisPanel apiKey={apiKey} btnLabel="Run Settlement Analysis"
+        system={SYS.settlement} getUser={()=>"Issues and committed actions:\n\n"+block}
+        savedResult={results.settlement} onSave={v=>saveResult("settlement",v)}/>
+    </>}
+
+    {page==="apol"&&<>
+      <PageHead title="Apology Framework" sub="Two-part accountability statement grounded in committed actions."/>
+      <InfoBanner color="red">Tone: earned, not performed. Grounded in committed actions only.</InfoBanner>
+      <AnalysisPanel apiKey={apiKey} btnLabel="Generate Apology Framework"
+        system={SYS.apology} getUser={()=>"Issues and committed actions:\n\n"+block}
+        savedResult={results.apology} onSave={v=>saveResult("apology",v)}/>
+    </>}
+
+    {page==="steel"&&<>
+      <PageHead title="Steelman Engine" sub="Build the strongest case for each party."/>
+      <InfoBanner>"I chose precision over presence." "I won the point and still we lost." -- Chris Fromency</InfoBanner>
+      <div style={{marginBottom:28}}>
+        <div style={{display:"flex",alignItems:"center",gap:10,marginBottom:12}}>
+          <div style={{width:10,height:10,borderRadius:"50%",background:C.red}}/>
+          <span style={{fontFamily:FS,fontSize:18,color:C.tx}}>Chris's Position</span>
+        </div>
+        <textarea value={chrisPos} onChange={e=>setChrisPos(e.target.value)}
+          style={{width:"100%",minHeight:110,background:C.s2,border:"1px solid "+C.bd,borderRadius:12,
+            padding:"14px",color:C.tx,fontFamily:F,fontSize:14,outline:"none",resize:"vertical",
+            lineHeight:1.65,boxSizing:"border-box",marginBottom:12}}/>
+        <AnalysisPanel apiKey={apiKey} btnLabel="Steelman Chris"
+          system={SYS.steelman} getUser={()=>"Steelman this position:\n\n"+chrisPos}
+          savedResult={results.steelman_chris} onSave={v=>saveResult("steelman_chris",v)}/>
+      </div>
+      <div>
+        <div style={{display:"flex",alignItems:"center",gap:10,marginBottom:12}}>
+          <div style={{width:10,height:10,borderRadius:"50%",background:C.blue}}/>
+          <span style={{fontFamily:FS,fontSize:18,color:C.tx}}>Tori's Position</span>
+        </div>
+        <textarea value={toriPos} onChange={e=>setToriPos(e.target.value)}
+          style={{width:"100%",minHeight:110,background:C.s2,border:"1px solid "+C.bd,borderRadius:12,
+            padding:"14px",color:C.tx,fontFamily:F,fontSize:14,outline:"none",resize:"vertical",
+            lineHeight:1.65,boxSizing:"border-box",marginBottom:12}}/>
+        <AnalysisPanel apiKey={apiKey} btnLabel="Steelman Tori"
+          system={SYS.steelman} getUser={()=>"Steelman this position:\n\n"+toriPos}
+          savedResult={results.steelman_tori} onSave={v=>saveResult("steelman_tori",v)}/>
+      </div>
+    </>}
+
+    {page==="more"&&<>
+      <PageHead title="More"/>
+      <div style={{display:"flex",gap:4,marginBottom:24,background:C.s2,
+        padding:5,borderRadius:14,border:"1px solid "+C.bd}}>
+        {MORE_TABS.map(t=>(
+          <button key={t.id} onClick={()=>setMoreTab(t.id)}
+            style={{flex:1,padding:"11px 6px",borderRadius:10,border:"none",
+              background:moreTab===t.id?C.gd:"transparent",
+              color:moreTab===t.id?"#1a1400":C.mu,
+              fontFamily:F,fontSize:12,fontWeight:600,cursor:"pointer",
+              WebkitTapHighlightColor:"transparent",transition:"all .15s"}}>
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {moreTab==="mediation"&&<>
+        <InfoBanner>Neutral AI facilitator. Both parties may speak.</InfoBanner>
+        <ChatPanel apiKey={apiKey} system={SYS.mediator}/>
+      </>}
+      {moreTab==="chris"&&<>
+        <InfoBanner>Private to Chris. Honest counsel on strengths, vulnerabilities, and best path.</InfoBanner>
+        <ChatPanel apiKey={apiKey} system={SYS.chris}/>
+      </>}
+      {moreTab==="tori"&&<>
+        <InfoBanner>Private to Tori. Honest counsel on leverage, evaluation criteria, and timeline rights.</InfoBanner>
+        <ChatPanel apiKey={apiKey} system={SYS.tori}/>
+      </>}
+      {moreTab==="settings"&&<>
+        <PageHead title="Settings"/>
+        <div style={{background:C.s2,border:"1px solid "+C.bd,borderRadius:14,padding:"20px"}}>
+          <div style={{fontSize:14,color:C.tx,fontWeight:600,marginBottom:4}}>API Key</div>
+          <div style={{fontSize:13,color:C.mu,marginBottom:16,lineHeight:1.5}}>
+            Connected: {apiKey.slice(0,14)}...{apiKey.slice(-4)}
+          </div>
+          <Btn label="Disconnect API Key" variant="danger" onPress={clearKey}/>
+        </div>
+      </>}
+    </>}
+
+  </div>
+
+  {/* Bottom nav */}
+  <div style={{position:"fixed",bottom:0,left:0,right:0,zIndex:100,
+    background:C.nav,borderTop:"1px solid "+C.bd,
+    display:"flex",padding:"8px 0 max(8px,env(safe-area-inset-bottom))"}}>
+    {PAGES.map(p=>(
+      <button key={p.id} onClick={()=>setPage(p.id)}
+        style={{flex:1,display:"flex",flexDirection:"column",alignItems:"center",
+          padding:"5px 4px",border:"none",background:"transparent",cursor:"pointer",
+          WebkitTapHighlightColor:"transparent",gap:3}}>
+        <span style={{fontSize:17,lineHeight:1,color:page===p.id?C.gd:C.dm}}>{p.icon}</span>
+        <span style={{fontSize:10,letterSpacing:0.5,fontWeight:600,
+          color:page===p.id?C.gd:C.dm,textTransform:"uppercase"}}>{p.label}</span>
+      </button>
+    ))}
+  </div>
+</div>
+```
+
+);
+}
